@@ -187,7 +187,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         ) else {
             return self.alias_specialization_limit(&name, range, errors);
         };
-        self.apply_forall_targs(forall, targs, range, errors, &mut budget)
+        let mut ty = self.apply_forall_targs(forall, targs, range, errors, &mut budget);
+        self.resolve_deferred_data_frames(&mut ty);
+        ty
     }
 
     fn apply_forall_targs(
@@ -320,7 +322,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         ) else {
             return self.alias_specialization_limit(&alias_name, range, errors);
         };
-        self.apply_forall_targs(forall, targs, range, errors, &mut budget)
+        let mut ty = self.apply_forall_targs(forall, targs, range, errors, &mut budget);
+        self.resolve_deferred_data_frames(&mut ty);
+        ty
     }
 
     /// Version of `promote` that does not potentially raise errors.

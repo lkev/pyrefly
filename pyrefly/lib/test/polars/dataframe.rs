@@ -6135,3 +6135,217 @@ def f(s: bool) -> None:
     reveal_type(pl.DataFrame({"a": [1, 2.0]}, strict=s))  # E: revealed type: DataFrame
 "#,
 );
+
+polars_testcase!(
+    test_schema_type_var_resolves_on_attribute_access,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+class Reading:
+    a: pl.Int64
+    b: pl.String
+
+class Frame[S]:
+    attribute: Annotated[pl.DataFrame, S]
+    lazy: Annotated[pl.LazyFrame, S]
+
+    @property
+    def df(self) -> Annotated[pl.DataFrame, S]: ...
+
+    def method(self) -> Annotated[pl.DataFrame, S]: ...
+
+def use(frame: Frame[Reading]) -> None:
+    reveal_type(frame.attribute)  # E: revealed type: DataFrame[a: Int64, b: String]
+    reveal_type(frame.lazy)  # E: revealed type: LazyFrame[a: Int64, b: String]
+    reveal_type(frame.df)  # E: revealed type: DataFrame[a: Int64, b: String]
+    reveal_type(frame.method())  # E: revealed type: DataFrame[a: Int64, b: String]
+    reveal_type(Frame[Reading].method)  # E: revealed type: (self: Frame[Reading]) -> DataFrame[a: Int64, b: String]
+    reveal_type(frame.df["a"])  # E: revealed type: Series[Int64]
+    frame.df["c"]  # E: Column `c` is not in the DataFrame schema
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_resolves_on_generic_call,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+class Reading:
+    a: pl.Int64
+
+def validate[S](df: pl.DataFrame, schema: type[S]) -> Annotated[pl.DataFrame, S]: ...
+
+class Validator[S]:
+    def __init__(self) -> None: ...
+    def validate(self, schema: type[S]) -> Annotated[pl.DataFrame, S]: ...
+
+def use(df: pl.DataFrame) -> None:
+    reveal_type(validate(df, Reading))  # E: revealed type: DataFrame[a: Int64]
+    validate(df, Reading)["c"]  # E: Column `c` is not in the DataFrame schema
+    reveal_type(Validator().validate(Reading))  # E: revealed type: DataFrame[a: Int64]
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_resolves_on_generic_alias,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+class Reading:
+    a: pl.Int64
+
+type Columns[S] = Annotated[pl.DataFrame, S]
+
+def use(df: Columns[Reading], dfs: list[Columns[Reading]]) -> None:
+    reveal_type(df)  # E: revealed type: DataFrame[a: Int64]
+    reveal_type(dfs)  # E: revealed type: list[DataFrame[a: Int64]]
+    reveal_type(df["a"])  # E: revealed type: Series[Int64]
+    df["c"]  # E: Column `c` is not in the DataFrame schema
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_unsolved_is_plain_dataframe,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+class Reading:
+    a: pl.Int64
+
+class Frame[S]:
+    @property
+    def df(self) -> Annotated[pl.DataFrame, S]: ...
+
+type Columns[S] = Annotated[pl.DataFrame, S]
+
+def take_plain(df: pl.DataFrame) -> None: ...
+def take_reading(df: Annotated[pl.DataFrame, Reading]) -> None: ...
+
+def unsolved[S](
+    frame: Frame[S], df: Columns[S], reading: Annotated[pl.DataFrame, Reading]
+) -> Annotated[pl.DataFrame, S]:
+    reveal_type(frame.df)  # E: revealed type: DataFrame[S]
+    reveal_type(df)  # E: revealed type: DataFrame[S]
+    reveal_type(frame.df["a"])  # E: revealed type: Series
+    reveal_type(reading.vstack(frame.df))  # E: revealed type: DataFrame[a: Int64]
+    take_plain(frame.df)
+    take_reading(frame.df)  # E: is not assignable to parameter
+    return frame.df
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_replaced_by_non_schema_is_plain_dataframe,
+    r#"
+import polars as pl
+from typing import Annotated, Any, reveal_type
+
+class Reading:
+    a: pl.Int64
+
+class Other:
+    b: pl.String
+
+class NotASchema:
+    pass
+
+class Frame[S]:
+    @property
+    def df(self) -> Annotated[pl.DataFrame, S]: ...
+
+type Columns[S] = Annotated[pl.DataFrame, S]
+
+def use(
+    not_a_schema: Frame[NotASchema],
+    any_schema: Frame[Any],
+    union: Frame[Reading | Other],
+    alias: Columns[Any],
+    bare_class: Frame,
+    bare_alias: Columns,
+) -> None:
+    reveal_type(not_a_schema.df)  # E: revealed type: DataFrame
+    reveal_type(any_schema.df)  # E: revealed type: DataFrame
+    reveal_type(union.df)  # E: revealed type: DataFrame
+    reveal_type(alias)  # E: revealed type: DataFrame
+    reveal_type(bare_class.df)  # E: revealed type: DataFrame
+    reveal_type(bare_alias)  # E: revealed type: DataFrame
+    reveal_type(any_schema.df["a"])  # E: revealed type: Series
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_must_be_a_plain_type_var,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+def type_var_tuple[*Ts](df: Annotated[pl.DataFrame, Ts]) -> None:
+    reveal_type(df)  # E: revealed type: DataFrame
+
+def param_spec[**P](df: Annotated[pl.DataFrame, P]) -> None:
+    reveal_type(df)  # E: revealed type: DataFrame
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_contributes_to_variance,
+    r#"
+import polars as pl
+from typing import Annotated
+
+class Reading:
+    a: pl.Int64
+
+class Sub(Reading):
+    b: pl.String
+
+class Getter[S]:
+    def get(self) -> Annotated[pl.DataFrame, S]: ...
+
+class Taker[S]:
+    def take(self, df: Annotated[pl.DataFrame, S]) -> None: ...
+
+def getter_to_base(x: Getter[Sub]) -> Getter[Reading]:
+    return x
+
+def getter_to_sub(x: Getter[Reading]) -> Getter[Sub]:
+    return x  # E: is not assignable to declared return type
+
+def taker_to_base(x: Taker[Sub]) -> Taker[Reading]:
+    return x  # E: is not assignable to declared return type
+
+def taker_to_sub(x: Taker[Reading]) -> Taker[Sub]:
+    return x
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_unsolved_by_call_is_plain_dataframe,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+class Reading:
+    a: pl.Int64
+
+class Validator[S]:
+    def __init__(self) -> None: ...
+    def validate(self, schema: type[S]) -> Annotated[pl.DataFrame, S]: ...
+
+def same_columns[S](df: Annotated[pl.DataFrame, S]) -> Annotated[pl.DataFrame, S]: ...
+def in_list[S](df: Annotated[pl.DataFrame, S]) -> list[Annotated[pl.DataFrame, S]]: ...
+def identity[T](x: T) -> T: ...
+
+def f(reading: Annotated[pl.DataFrame, Reading], plain: pl.DataFrame, flag: bool) -> None:
+    reveal_type(same_columns(reading))  # E: revealed type: DataFrame
+    unsolved = same_columns(reading)
+    reveal_type(unsolved)  # E: revealed type: DataFrame
+    reveal_type(unsolved if flag else plain)  # E: revealed type: DataFrame
+    reveal_type(in_list(reading))  # E: revealed type: list[DataFrame]
+    reveal_type(identity(Validator().validate)(Reading))  # E: revealed type: DataFrame[a: Int64]
+"#,
+);

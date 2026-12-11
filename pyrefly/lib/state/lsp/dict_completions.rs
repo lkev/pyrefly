@@ -15,6 +15,7 @@ use lsp_types::TextEdit;
 use pyrefly_build::handle::Handle;
 use pyrefly_python::ast::Ast;
 use pyrefly_python::short_identifier::ShortIdentifier;
+use pyrefly_types::data_frame::DataFrame;
 use pyrefly_types::data_frame::DataFrameKind;
 use pyrefly_types::env::TypeEnv;
 use pyrefly_types::facet::FacetKind;
@@ -296,19 +297,23 @@ impl<'a> Transaction<'a> {
         inside_column_helper: bool,
     ) -> Option<bool> {
         match ty {
-            Type::DataFrame(schema) if schema.kind.is_polars_api() => Some(match (method, slot) {
-                ("select" | "with_columns", _) => true,
-                ("drop" | "filter", ArgumentSlot::Positional) => true,
-                ("filter", ArgumentSlot::Keyword(_) | ArgumentSlot::UnpackedKeyword) => {
-                    inside_column_helper
-                }
-                ("sort", ArgumentSlot::Positional | ArgumentSlot::Keyword("by")) => true,
-                ("agg", ArgumentSlot::Positional | ArgumentSlot::Keyword(_)) => true,
-                ("group_by" | "groupby", ArgumentSlot::Positional) => true,
-                ("group_by" | "groupby", ArgumentSlot::Keyword(name)) => name != "maintain_order",
-                _ => false,
-            }),
-            Type::DataFrame(schema) => Some(match (schema.kind, method, slot) {
+            Type::DataFrame(DataFrame::Schema(schema)) if schema.kind.is_polars_api() => {
+                Some(match (method, slot) {
+                    ("select" | "with_columns", _) => true,
+                    ("drop" | "filter", ArgumentSlot::Positional) => true,
+                    ("filter", ArgumentSlot::Keyword(_) | ArgumentSlot::UnpackedKeyword) => {
+                        inside_column_helper
+                    }
+                    ("sort", ArgumentSlot::Positional | ArgumentSlot::Keyword("by")) => true,
+                    ("agg", ArgumentSlot::Positional | ArgumentSlot::Keyword(_)) => true,
+                    ("group_by" | "groupby", ArgumentSlot::Positional) => true,
+                    ("group_by" | "groupby", ArgumentSlot::Keyword(name)) => {
+                        name != "maintain_order"
+                    }
+                    _ => false,
+                })
+            }
+            Type::DataFrame(DataFrame::Schema(schema)) => Some(match (schema.kind, method, slot) {
                 (
                     DataFrameKind::Pandas,
                     "drop",
@@ -868,7 +873,7 @@ impl<'a> Transaction<'a> {
     /// Collects column names that are present in every member of a DataFrame union.
     pub(crate) fn collect_dataframe_columns(ty: &Type) -> Option<BTreeSet<String>> {
         match ty {
-            Type::DataFrame(schema) => Some(
+            Type::DataFrame(DataFrame::Schema(schema)) => Some(
                 schema
                     .columns
                     .iter()

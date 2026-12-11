@@ -23,6 +23,7 @@ use pyrefly_types::callable::PrefixParam;
 use pyrefly_types::callable::Required;
 use pyrefly_types::callable::params_are_gradual_variadic;
 use pyrefly_types::class::ClassType;
+use pyrefly_types::data_frame::DataFrame;
 use pyrefly_types::dimension::Int;
 use pyrefly_types::dimension::ShapeError;
 use pyrefly_types::dimension::contains_var_in_type;
@@ -3209,7 +3210,13 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                     }
                 }
             }
-            (Type::DataFrame(got_schema), Type::DataFrame(want_schema)) => {
+            (_, Type::DataFrame(DataFrame::Deferred(schema))) => {
+                self.is_subset_eq(got, &schema.underlying_type())
+            }
+            (
+                Type::DataFrame(DataFrame::Schema(got_schema)),
+                Type::DataFrame(DataFrame::Schema(want_schema)),
+            ) => {
                 self.is_subset_eq(
                     &got_schema.underlying_type(),
                     &want_schema.underlying_type(),
@@ -3220,11 +3227,15 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                     Ok(())
                 }
             }
-            (Type::DataFrame(schema), _) => self.is_subset_eq(&schema.underlying_type(), want),
-            (_, Type::DataFrame(schema)) if schema.kind.is_polars_api() && schema.is_contract() => {
+            (Type::DataFrame(frame), _) => self.is_subset_eq(&frame.underlying_type(), want),
+            (_, Type::DataFrame(DataFrame::Schema(schema)))
+                if schema.kind.is_polars_api() && schema.is_contract() =>
+            {
                 Err(SubsetError::Other)
             }
-            (_, Type::DataFrame(schema)) => self.is_subset_eq(got, &schema.underlying_type()),
+            (_, Type::DataFrame(DataFrame::Schema(schema))) => {
+                self.is_subset_eq(got, &schema.underlying_type())
+            }
             (Type::Series(schema), _) => self.is_subset_eq(&schema.underlying_type(), want),
             (_, Type::Series(schema)) => self.is_subset_eq(got, &schema.underlying_type()),
             // Any Int expression represents an integer dimension value, whether it is a

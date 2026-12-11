@@ -305,7 +305,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         t: Type,
     ) -> (Type, Vec<ShapeDslDiagnostic>) {
         let per_row = self.solver().per_row(overload_table, || {
-            self.solver().for_return_boundary(t.clone(), self)
+            let (mut t, errors) = self.solver().for_return_boundary(t.clone(), self);
+            self.finalize_deferred_data_frames_at_boundary(&mut t);
+            (t, errors)
         });
         let shape_diagnostics = if per_row.len() == 1 {
             per_row.first().1.clone()

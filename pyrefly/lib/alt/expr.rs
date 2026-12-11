@@ -29,6 +29,7 @@ use pyrefly_types::callable::Required;
 use pyrefly_types::callable::params_are_gradual_variadic;
 use pyrefly_types::class::Class;
 use pyrefly_types::class::ClassType;
+use pyrefly_types::data_frame::DataFrame;
 use pyrefly_types::dimension::Int;
 use pyrefly_types::dimension::canonicalize;
 use pyrefly_types::dimension::gradual_size;
@@ -4388,12 +4389,12 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         Some(&|| ErrorContext::Index(self.for_display(receiver.clone()))),
                     )
                 }
-                Type::DataFrame(schema) => {
+                Type::DataFrame(DataFrame::Schema(schema)) => {
                     if let Expr::List(ExprList { elts, .. }) = slice
                         && schema.kind.is_polars_api()
                     {
                         if elts.is_empty() {
-                            return Type::DataFrame(schema);
+                            return Type::DataFrame(DataFrame::Schema(schema));
                         }
                         if let Some(narrowed) =
                             self.polars_select_columns(&schema, elts, errors)
@@ -4444,6 +4445,16 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         (_, result) => result,
                     }
                 }
+                Type::DataFrame(DataFrame::Deferred(schema)) => self
+                    .subscript_infer_for_type_with_key_present_inner(
+                        target.with_base(&schema.underlying_type()),
+                        slice,
+                        range,
+                        errors,
+                        key_present,
+                        type_form_context,
+                        aliases,
+                    ),
                 Type::Series(schema) => self.subscript_infer_for_type_with_key_present_inner(
                     target.with_base(&schema.underlying_type()),
                     slice,

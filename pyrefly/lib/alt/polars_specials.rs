@@ -7,10 +7,13 @@
 
 //! Column-aware typing for Polars, Narwhals, and pandas DataFrames.
 
+use dupe::Dupe;
 use pyrefly_config::error_kind::ErrorKind;
 use pyrefly_types::class::Class;
+use pyrefly_types::data_frame::DataFrame;
 use pyrefly_types::data_frame::DataFrameKind;
 use pyrefly_types::data_frame::DataFrameSchema;
+use pyrefly_types::data_frame::DeferredDataFrameSchema;
 use pyrefly_types::data_frame::SchemaCompleteness;
 use pyrefly_types::data_frame::SchemaRole;
 use pyrefly_types::env::TypeEnv;
@@ -20,9 +23,11 @@ use pyrefly_types::known_class::KnownClass;
 use pyrefly_types::literal::Lit;
 use pyrefly_types::polars_dtype::PolarsArrayShape;
 use pyrefly_types::polars_dtype::PolarsDType;
+use pyrefly_types::quantified::QuantifiedKind;
 use pyrefly_types::series::SeriesSchema;
 use pyrefly_types::types::CalleeKind;
 use pyrefly_types::types::Type;
+use pyrefly_util::visit::VisitMut;
 use ruff_python_ast::Arguments;
 use ruff_python_ast::CmpOp;
 use ruff_python_ast::Expr;
@@ -165,7 +170,7 @@ fn is_lazy_frame(cls: &Class) -> bool {
 }
 
 fn column_transform_schema<'b>(base: &'b Type, args: &Arguments) -> Option<&'b DataFrameSchema> {
-    let Type::DataFrame(schema) = base else {
+    let Type::DataFrame(DataFrame::Schema(schema)) = base else {
         return None;
     };
     args.keywords.is_empty().then_some(&**schema)
@@ -203,7 +208,7 @@ pub(crate) fn polars_degrade_for_mutation(
     kind: &PolarsMutationKind,
     is_polars_series: impl Fn(&Expr) -> bool,
 ) -> Type {
-    let Type::DataFrame(schema) = ty else {
+    let Type::DataFrame(DataFrame::Schema(schema)) = ty else {
         return ty.clone();
     };
     if schema.kind != DataFrameKind::Polars {
@@ -240,7 +245,10 @@ pub(crate) fn polars_degrade_for_mutation(
 
 fn is_polars_dataframe_type(ty: &Type) -> bool {
     match ty {
-        Type::DataFrame(schema) => schema.kind == DataFrameKind::Polars,
+        Type::DataFrame(DataFrame::Schema(schema)) => schema.kind == DataFrameKind::Polars,
+        Type::DataFrame(DataFrame::Deferred(schema)) => {
+            is_polars_dataframe(schema.underlying.class_object())
+        }
         Type::ClassType(ct) => is_polars_dataframe(ct.class_object()),
         _ => false,
     }
@@ -872,7 +880,7 @@ fn literal_value(expr: &Expr) -> Option<ExprValue> {
 /// The schema of `base`, if it is a frame of the Polars API, from Polars or Narwhals.
 fn polars_api_schema(base: &Type) -> Option<&DataFrameSchema> {
     match base {
-        Type::DataFrame(schema) if schema.kind.is_polars_api() => Some(schema),
+        Type::DataFrame(DataFrame::Schema(schema)) if schema.kind.is_polars_api() => Some(schema),
         _ => None,
     }
 }
@@ -880,13 +888,15 @@ fn polars_api_schema(base: &Type) -> Option<&DataFrameSchema> {
 /// The schema of `base`, if it is a Polars frame.
 fn eager_polars_schema(base: &Type) -> Option<&DataFrameSchema> {
     match base {
-        Type::DataFrame(schema) if schema.kind == DataFrameKind::Polars => Some(schema),
+        Type::DataFrame(DataFrame::Schema(schema)) if schema.kind == DataFrameKind::Polars => {
+            Some(schema)
+        }
         _ => None,
     }
 }
 
 fn series_method_schema(base: &Type) -> Option<&DataFrameSchema> {
-    let Type::DataFrame(schema) = base else {
+    let Type::DataFrame(DataFrame::Schema(schema)) = base else {
         return None;
     };
     (schema.kind.is_polars_api() && schema.is_complete()).then_some(&**schema)
@@ -1181,7 +1191,8 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         errors: &ErrorCollector,
     ) -> Option<Type> {
         // Pandas DataFrames have methods with some of the same names, but different semantics.
-        if matches!(base, Type::DataFrame(schema) if schema.kind == DataFrameKind::Pandas) {
+        if matches!(base, Type::DataFrame(DataFrame::Schema(schema)) if schema.kind == DataFrameKind::Pandas)
+        {
             return None;
         }
         match PolarsMethod::parse(func.attr.id.as_str())? {
@@ -1893,6 +1904,15 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             [Type::ClassDef(schema_cls), tail] if tail.is_ellipsis_value() => {
                 (schema_cls, SchemaCompleteness::Partial)
             }
+            [Type::QuantifiedValue(q)] if q.kind() == QuantifiedKind::TypeVar => {
+                return Some(
+                    DeferredDataFrameSchema {
+                        underlying: underlying.clone(),
+                        schema_cls: q.clone().to_type(self.heap),
+                    }
+                    .to_type(),
+                );
+            }
             _ => return None,
         };
         Some(
@@ -1905,6 +1925,54 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             }
             .to_type(),
         )
+    }
+
+    /// Update each DataFrame that was annotated `Annotated[pl.DataFrame, S]`.
+    /// If the type variable `S` now has a value, the DataFrame becomes the type of
+    /// `Annotated[pl.DataFrame, <that value>]`. Otherwise it is left unchanged.
+    pub(crate) fn resolve_deferred_data_frames(&self, ty: &mut Type) {
+        ty.transform_mut(&mut |ty| {
+            let Type::DataFrame(DataFrame::Deferred(schema)) = ty else {
+                return;
+            };
+            self.solver()
+                .expand_with_bounds(&mut schema.schema_cls, self);
+            let underlying = schema.underlying_type();
+            match &schema.schema_cls {
+                Type::Quantified(_) | Type::Var(_) => {}
+                Type::ClassType(cls) => {
+                    *ty = self
+                        .polars_frame_annotated_type(
+                            &underlying,
+                            &[self.heap.mk_class_def(cls.class_object().dupe())],
+                        )
+                        .unwrap_or(underlying);
+                }
+                _ => *ty = underlying,
+            }
+        });
+    }
+
+    /// Finish the DataFrames in a type returned from a call. One whose type variable is still
+    /// unsolved becomes the plain DataFrame, except in a callable (which a later call can solve).
+    pub(crate) fn finalize_deferred_data_frames_at_boundary(&self, ty: &mut Type) {
+        fn plain_where_unsolved(ty: &mut Type) {
+            match ty {
+                Type::Callable(_)
+                | Type::Function(_)
+                | Type::BoundMethod(_)
+                | Type::Overload(_)
+                | Type::Forall(_) => {}
+                Type::DataFrame(DataFrame::Deferred(schema))
+                    if matches!(schema.schema_cls, Type::Var(_)) =>
+                {
+                    *ty = schema.underlying_type();
+                }
+                _ => ty.recurse_mut(&mut plain_where_unsolved),
+            }
+        }
+        self.resolve_deferred_data_frames(ty);
+        plain_where_unsolved(ty);
     }
 
     fn schema_class_entries(&self, expr: &Expr) -> Option<Vec<(Name, Option<PolarsDType>)>> {
@@ -2305,7 +2373,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let schemas = elts
             .iter()
             .map(|e| match self.expr_infer(e, &self.error_swallower()) {
-                Type::DataFrame(schema) if schema.kind.is_polars_api() => {
+                Type::DataFrame(DataFrame::Schema(schema)) if schema.kind.is_polars_api() => {
                     Some((schema.columns, schema.completeness, schema.kind))
                 }
                 _ => None,
@@ -3107,7 +3175,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         if group_by_func.attr.id.as_str() != "group_by" {
             return None;
         }
-        let Type::DataFrame(schema) =
+        let Type::DataFrame(DataFrame::Schema(schema)) =
             self.expr_infer(&group_by_func.value, &self.error_swallower())
         else {
             return None;
@@ -3609,7 +3677,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 })
                 .collect::<Option<Vec<_>>>()?,
         };
-        let Type::DataFrame(other) = self.expr_infer(other_expr, &self.error_swallower()) else {
+        let Type::DataFrame(DataFrame::Schema(other)) =
+            self.expr_infer(other_expr, &self.error_swallower())
+        else {
             return None;
         };
         // A key absent from either frame makes the join malformed, so report it and fall back. Only a
@@ -3710,7 +3780,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let [other_expr] = &args.args[..] else {
             return None;
         };
-        let Type::DataFrame(other) = self.expr_infer(other_expr, &self.error_swallower()) else {
+        let Type::DataFrame(DataFrame::Schema(other)) =
+            self.expr_infer(other_expr, &self.error_swallower())
+        else {
             return None;
         };
         if other.kind != DataFrameKind::Polars {
@@ -3738,7 +3810,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         args: &Arguments,
         errors: &ErrorCollector,
     ) -> Option<Type> {
-        let Type::DataFrame(schema) = base else {
+        let Type::DataFrame(DataFrame::Schema(schema)) = base else {
             return None;
         };
         let kind = polars_column_mutation(func.attr.id.as_str(), args)?;

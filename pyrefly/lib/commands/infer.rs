@@ -215,7 +215,7 @@ fn format_hints(
             }
             // A DataFrame/Series renders as its underlying class, which `universe` does not visit.
             let qname = match sub_type {
-                Type::DataFrame(schema) => Some(schema.underlying.qname(env)),
+                Type::DataFrame(frame) => Some(frame.underlying().qname(env)),
                 Type::Series(schema) => Some(schema.underlying.qname(env)),
                 _ => sub_type.qname(env),
             };

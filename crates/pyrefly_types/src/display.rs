@@ -33,6 +33,7 @@ use crate::callable::PrefixParam;
 use crate::callable::Required;
 use crate::class::Class;
 use crate::class::ClassType;
+use crate::data_frame::DataFrame;
 use crate::data_frame::SchemaCompleteness;
 use crate::declaration::DeclarationPosition;
 use crate::env::TypeEnv;
@@ -269,8 +270,8 @@ impl<'a> TypeDisplayContext<'a> {
         let env = self.env;
         let mut bounds_and_defaults = Vec::new();
         t.universe(&mut |t| {
-            if let Type::DataFrame(schema) = t {
-                self.add_qname(schema.underlying.qname(env));
+            if let Type::DataFrame(frame) = t {
+                self.add_qname(frame.underlying().qname(env));
             }
             if let Type::Series(schema) = t {
                 self.add_qname(schema.underlying.qname(env));
@@ -1142,10 +1143,10 @@ impl<'a> TypeDisplayContext<'a> {
                     output.write_str("]")
                 }
             }
-            Type::DataFrame(schema) if self.use_annotation_syntax => {
-                self.fmt_helper_generic(&schema.underlying_type(), false, output)
+            Type::DataFrame(frame) if self.use_annotation_syntax => {
+                self.fmt_helper_generic(&frame.underlying_type(), false, output)
             }
-            Type::DataFrame(schema) => {
+            Type::DataFrame(DataFrame::Schema(schema)) => {
                 self.fmt_helper_generic(&schema.underlying_type(), false, output)?;
                 output.write_str("[")?;
                 for (i, (name, dtype)) in schema.columns.iter().enumerate() {
@@ -1164,6 +1165,12 @@ impl<'a> TypeDisplayContext<'a> {
                 }
                 output.write_str("]")?;
                 Ok(())
+            }
+            Type::DataFrame(DataFrame::Deferred(schema)) => {
+                self.fmt_helper_generic(&schema.underlying_type(), false, output)?;
+                output.write_str("[")?;
+                self.fmt_helper_generic(&schema.schema_cls, false, output)?;
+                output.write_str("]")
             }
             Type::Series(schema) if self.use_annotation_syntax => {
                 self.fmt_helper_generic(&schema.underlying_type(), false, output)
@@ -2805,7 +2812,7 @@ pub(crate) mod tests {
         columns: Vec<(Name, PolarsDType)>,
         completeness: SchemaCompleteness,
     ) -> Type {
-        Type::DataFrame(Box::new(DataFrameSchema {
+        DataFrameSchema {
             underlying: ClassType::new(
                 fake_class(env, "DataFrame", "polars.dataframe.frame", 0),
                 TArgs::default(),
@@ -2814,7 +2821,8 @@ pub(crate) mod tests {
             completeness,
             kind: DataFrameKind::Polars,
             role: SchemaRole::Inferred,
-        }))
+        }
+        .to_type()
     }
 
     fn locations_string(env: &TestTypeEnv, t: &Type) -> String {

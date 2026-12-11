@@ -16,6 +16,7 @@ use pyrefly_derive::VisitMut;
 use pyrefly_python::dunder;
 use pyrefly_types::callable::Params;
 use pyrefly_types::class::Class;
+use pyrefly_types::data_frame::DataFrame;
 use pyrefly_types::dimension::Int;
 use pyrefly_types::env::TypeEnv;
 use pyrefly_types::function::FuncDefId;
@@ -590,8 +591,11 @@ impl<Ans: LookupAnswer> AnswersSolver<'_, '_, Ans> {
                     self.on_type(path, ty, on_edge, on_var);
                 }
             }
-            Type::DataFrame(schema) => {
-                self.on_type(path, &schema.underlying_type(), on_edge, on_var);
+            Type::DataFrame(frame) => {
+                self.on_type(path, &frame.underlying_type(), on_edge, on_var);
+                if let DataFrame::Deferred(schema) = frame {
+                    self.on_type(path, &schema.schema_cls, on_edge, on_var);
+                }
             }
             Type::Series(schema) => {
                 self.on_type(path, &schema.underlying_type(), on_edge, on_var);

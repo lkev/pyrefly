@@ -73,7 +73,7 @@ pub struct DataFrameSchema {
 
 impl DataFrameSchema {
     pub fn to_type(self) -> Type {
-        Type::DataFrame(Box::new(self))
+        Type::DataFrame(DataFrame::Schema(Box::new(self)))
     }
 
     pub fn underlying_type(&self) -> Type {
@@ -107,6 +107,47 @@ impl DataFrameSchema {
                     .any(|actual| actual.0 == required.0 && actual.1 == required.1)
             }),
         }
+    }
+}
+
+/// A DataFrame whose schema class is a type variable, as in `Annotated[pl.DataFrame, S]`.
+#[derive(
+    Debug, PartialOrd, Ord, Clone, Eq, PartialEq, Hash, Visit, VisitMut, TypeEq, TypeOrd
+)]
+pub struct DeferredDataFrameSchema {
+    pub underlying: ClassType,
+    pub schema_cls: Type,
+}
+
+impl DeferredDataFrameSchema {
+    pub fn to_type(self) -> Type {
+        Type::DataFrame(DataFrame::Deferred(Box::new(self)))
+    }
+
+    pub fn underlying_type(&self) -> Type {
+        Type::ClassType(self.underlying.clone())
+    }
+}
+
+/// A DataFrame instance.
+#[derive(
+    Debug, PartialOrd, Ord, Clone, Eq, PartialEq, Hash, Visit, VisitMut, TypeEq, TypeOrd
+)]
+pub enum DataFrame {
+    Schema(Box<DataFrameSchema>),
+    Deferred(Box<DeferredDataFrameSchema>),
+}
+
+impl DataFrame {
+    pub fn underlying(&self) -> &ClassType {
+        match self {
+            Self::Schema(schema) => &schema.underlying,
+            Self::Deferred(schema) => &schema.underlying,
+        }
+    }
+
+    pub fn underlying_type(&self) -> Type {
+        Type::ClassType(self.underlying().clone())
     }
 }
 
@@ -403,7 +444,7 @@ mod tests {
             SchemaCompleteness::Complete,
         )
         .to_type();
-        let Type::DataFrame(s) = df else {
+        let Type::DataFrame(DataFrame::Schema(s)) = df else {
             unreachable!("to_type produces the DataFrame variant")
         };
         assert_eq!(s.underlying, underlying_class(&env));

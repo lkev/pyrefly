@@ -44,7 +44,7 @@ use crate::class::Class;
 use crate::class::ClassKind;
 use crate::class::ClassType;
 use crate::class::DjangoSpecialization;
-use crate::data_frame::DataFrameSchema;
+use crate::data_frame::DataFrame;
 use crate::dimension;
 use crate::dimension::Int;
 use crate::env::TypeEnv;
@@ -1237,8 +1237,9 @@ pub enum Type {
     IntTuple(Box<IntTuple>),
     /// Named integer values captured by the experimental shape extensions.
     NamedInts(Box<NamedInts>),
-    /// DataFrame instance with an ordered column schema.
-    DataFrame(Box<DataFrameSchema>),
+    /// DataFrame instance with an ordered column schema, or with a schema class that is still
+    /// a type variable.
+    DataFrame(DataFrame),
     /// Series instance carrying its element dtype.
     Series(Box<SeriesSchema>),
     /// Dimension value type - represents values that satisfy Dim bound

@@ -4083,6 +4083,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
 
     fn normalize_attr_ty(&self, mut ty: Type) -> Type {
         self.expand_mut(&mut ty);
+        self.resolve_deferred_data_frames(&mut ty);
         ty.finalize_free_quantifieds(self)
     }
 
