@@ -320,4 +320,8 @@ impl<'solver, Ans: LookupAnswer> TypeOrder<'solver, Ans> {
     pub(crate) fn error_swallower(self) -> ErrorCollector {
         self.0.error_swallower()
     }
+
+    pub(crate) fn resolve_deferred_data_frames(self, ty: &mut Type) {
+        self.0.resolve_deferred_data_frames(ty)
+    }
 }

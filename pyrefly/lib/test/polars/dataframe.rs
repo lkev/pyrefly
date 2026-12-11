@@ -6349,3 +6349,93 @@ def f(reading: Annotated[pl.DataFrame, Reading], plain: pl.DataFrame, flag: bool
     reveal_type(identity(Validator().validate)(Reading))  # E: revealed type: DataFrame[a: Int64]
 "#,
 );
+
+polars_testcase!(
+    test_schema_type_var_argument_is_checked_once_solved,
+    r#"
+import polars as pl
+from typing import Annotated, reveal_type
+
+class Reading:
+    a: pl.Int64
+
+class Other:
+    b: pl.String
+
+def validate[S](df: Annotated[pl.DataFrame, S], schema: type[S]) -> Annotated[pl.DataFrame, S]: ...
+def schema_first[S](schema: type[S], df: Annotated[pl.DataFrame, S]) -> None: ...
+def optional[S](df: Annotated[pl.DataFrame, S] | None, schema: type[S]) -> None: ...
+def many[S](schema: type[S], *dfs: Annotated[pl.DataFrame, S]) -> None: ...
+def many_named[S](schema: type[S], **dfs: Annotated[pl.DataFrame, S]) -> None: ...
+def schema_last[S](*dfs: Annotated[pl.DataFrame, S], schema: type[S]) -> None: ...
+
+class Frame[S]:
+    def __init__(self, df: Annotated[pl.DataFrame, S], schema: type[S]) -> None: ...
+
+def f(
+    reading: Annotated[pl.DataFrame, Reading],
+    other: Annotated[pl.DataFrame, Other],
+    plain: pl.DataFrame,
+    unpacked: dict[str, pl.DataFrame],
+) -> None:
+    reveal_type(validate(reading, Reading))  # E: revealed type: DataFrame[a: Int64]
+    validate(plain, Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    validate(other, Reading)  # E: Argument `DataFrame[b: String]` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    validate(1, Reading)  # E: Argument `Literal[1]` is not assignable to parameter `df` with type `DataFrame[@_]`
+    validate(df=reading, schema=Reading)
+    validate(df=plain, schema=Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    validate(schema=Reading, df=other)  # E: Argument `DataFrame[b: String]` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    validate(df=1, schema=Reading)  # E: Argument `Literal[1]` is not assignable to parameter `df` with type `DataFrame[@_]`
+    validate(*[plain], Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    validate(**{"df": plain}, schema=Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    schema_first(Reading, reading)
+    schema_first(Reading, plain)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    optional(None, Reading)
+    optional(reading, Reading)
+    optional(plain, Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64] | None`
+    many(Reading, reading, reading)
+    many(Reading, reading, plain)  # E: Argument `DataFrame` is not assignable to parameter `*dfs` with type `DataFrame[a: Int64]`
+    many(Reading, *[plain])  # E: Argument `DataFrame` is not assignable to parameter `*dfs` with type `DataFrame[a: Int64]`
+    many_named(Reading, x=reading)
+    many_named(Reading, x=plain)  # E: Keyword argument `x` with type `DataFrame` is not assignable to parameter `**dfs` with type `DataFrame[a: Int64]`
+    many_named(x=reading, schema=Reading)
+    many_named(x=plain, schema=Reading)  # E: Keyword argument `x` with type `DataFrame` is not assignable to parameter `**dfs` with type `DataFrame[a: Int64]`
+    many_named(**{"x": plain}, schema=Reading)  # E: Argument `DataFrame` is not assignable to parameter `x` with type `DataFrame[a: Int64]`
+    many_named(**unpacked, schema=Reading)  # E: Unpacked keyword argument `DataFrame` is not assignable to parameter `**dfs` with type `DataFrame[a: Int64]`
+    schema_last(reading, reading, schema=Reading)
+    schema_last(reading, plain, schema=Reading)  # E: Argument `DataFrame` is not assignable to parameter `*dfs` with type `DataFrame[a: Int64]`
+    schema_last(*[plain], schema=Reading)  # E: Argument `DataFrame` is not assignable to parameter `*dfs` with type `DataFrame[a: Int64]`
+    Frame(reading, Reading)
+    Frame(plain, Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+    Frame[Reading](plain, Reading)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[a: Int64]`
+"#,
+);
+
+polars_testcase!(
+    test_schema_type_var_in_generic_body_needs_the_same_type_var,
+    r#"
+import polars as pl
+from typing import Annotated, cast, reveal_type
+
+def validate[S](df: Annotated[pl.DataFrame, S], schema: type[S]) -> Annotated[pl.DataFrame, S]: ...
+
+def body[S](
+    df: Annotated[pl.DataFrame, S], schema: type[S], plain: pl.DataFrame, flag: bool
+) -> Annotated[pl.DataFrame, S]:
+    reveal_type(validate(df, schema))  # E: revealed type: DataFrame[S]
+    validate(plain, schema)  # E: Argument `DataFrame` is not assignable to parameter `df` with type `DataFrame[S]`
+    reveal_type(cast(Annotated[pl.DataFrame, S], plain))  # E: revealed type: DataFrame[S]
+    if flag:
+        return df
+    return plain  # E: Returned type `DataFrame` is not assignable to declared return type `DataFrame[S]`
+
+def nested[S](
+    dfs: list[Annotated[pl.DataFrame, S]], maybe: Annotated[pl.DataFrame, S] | None, schema: type[S]
+) -> list[Annotated[pl.DataFrame, S]]:
+    same: Annotated[pl.DataFrame, S] | None = maybe
+    return dfs
+
+def two[S, T](df: Annotated[pl.DataFrame, S], s: type[S], t: type[T]) -> Annotated[pl.DataFrame, T]:
+    return df  # E: Returned type `DataFrame[S]` is not assignable to declared return type `DataFrame[T]`
+"#,
+);

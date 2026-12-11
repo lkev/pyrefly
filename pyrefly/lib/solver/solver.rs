@@ -3077,7 +3077,8 @@ impl Solver {
         subset.with_active_call_context(call_context.cloned(), |me| me.is_subset_eq(got, want))
     }
 
-    /// Collect dependent dimension comparisons only from a successful argument check.
+    /// Collect dependent dimension comparisons, and a check against a DataFrame whose schema
+    /// class is unsolved, only from a successful argument check.
     pub(crate) fn check_call_argument<'subset, Ans: LookupAnswer>(
         &self,
         got: &Type,
@@ -3086,19 +3087,18 @@ impl Solver {
         context: &CallContext<'subset>,
         diagnostic: (TextRange, &dyn Fn() -> TypeCheckContext),
     ) -> Result<(), SubsetError> {
-        let Some(boundary) = context
-            .boundary
-            .filter(|_| self.config.tensor_shapes && !context.immediate_int_checks)
-        else {
+        let Some(boundary) = context.boundary else {
             return self.is_subset_eq(got, want, type_order, Some(context));
         };
         let mut subset = self.subset(type_order);
-        subset.deferred_int_comparisons = Some(Vec::new());
+        if self.config.tensor_shapes && !context.immediate_int_checks {
+            subset.deferred_int_comparisons = Some(Vec::new());
+        }
         subset.with_active_call_context(Some(context.clone()), |me| me.is_subset_eq(got, want))?;
+        let (range, tcc) = diagnostic;
         if let Some(comparisons) = subset.deferred_int_comparisons
             && !comparisons.is_empty()
         {
-            let (range, tcc) = diagnostic;
             let check = DeferredIntCheck {
                 got: got.clone(),
                 want: want.clone(),
@@ -3108,7 +3108,32 @@ impl Solver {
             };
             boundary.state().lock().deferred_int_checks.push(check);
         }
+        if subset.met_unsolved_data_frame {
+            let check = DeferredDataFrameCheck {
+                got: got.clone(),
+                want: want.clone(),
+                range,
+                context: tcc(),
+            };
+            boundary
+                .state()
+                .lock()
+                .deferred_data_frame_checks
+                .push(check);
+        }
         Ok(())
+    }
+
+    /// Repeat a deferred DataFrame argument check without contributing any new bounds.
+    pub(crate) fn check_deferred_data_frame_argument<Ans: LookupAnswer>(
+        &self,
+        got: &Type,
+        want: &Type,
+        type_order: TypeOrder<Ans>,
+    ) -> Result<(), SubsetError> {
+        let snapshot = self.snapshot_reachable_vars(&[got, want]);
+        self.subset(type_order)
+            .probe_with_snapshot(snapshot, |me, _| me.is_subset_eq(got, want))
     }
 
     /// Test a deferred dimension comparison without contributing any new bounds.
@@ -3186,6 +3211,7 @@ impl Solver {
             active_call_context: CallContext::outside(),
             subset_cache: SmallMap::new(),
             deferred_int_comparisons: None,
+            met_unsolved_data_frame: false,
             class_protocol_assumptions: SmallSet::new(),
             coinductive_assumptions_used: false,
         }
@@ -3695,11 +3721,21 @@ pub(crate) struct DeferredIntCheck {
     pub(crate) comparisons: Vec<(Type, Type)>,
 }
 
+/// One argument check against a DataFrame whose schema class was still unsolved.
+#[derive(Debug)]
+pub(crate) struct DeferredDataFrameCheck {
+    pub(crate) got: Type,
+    pub(crate) want: Type,
+    pub(crate) range: TextRange,
+    pub(crate) context: TypeCheckContext,
+}
+
 #[derive(Debug, Default)]
 struct CallBoundaryState {
     quantified_handles: Vec<QuantifiedHandle>,
     captures: ArgumentCaptures,
     deferred_int_checks: Vec<DeferredIntCheck>,
+    deferred_data_frame_checks: Vec<DeferredDataFrameCheck>,
 }
 
 /// The unique owner of the quantified vars and recorded branches deferred to a call boundary.
@@ -3736,6 +3772,10 @@ impl CallBoundary {
 
     pub(crate) fn take_deferred_int_checks(&self) -> Vec<DeferredIntCheck> {
         mem::take(&mut self.state().lock().deferred_int_checks)
+    }
+
+    pub(crate) fn take_deferred_data_frame_checks(&self) -> Vec<DeferredDataFrameCheck> {
+        mem::take(&mut self.state().lock().deferred_data_frame_checks)
     }
 
     pub(crate) fn defer_quantified(&self, handle: QuantifiedHandle) {
@@ -3789,10 +3829,15 @@ impl CallBoundary {
             quantified_handles,
             captures,
             deferred_int_checks,
+            deferred_data_frame_checks,
         } = state;
         assert!(
             deferred_int_checks.is_empty(),
             "finish deferred dimension checks first"
+        );
+        assert!(
+            deferred_data_frame_checks.is_empty(),
+            "finish deferred DataFrame checks first"
         );
         (quantified_handles, captures)
     }
@@ -4063,6 +4108,9 @@ pub(crate) struct Subset<'solver, 'subset, Ans: LookupAnswer> {
     /// Pending comparisons from non-speculative argument checks. Probes must not treat a
     /// deferred comparison as a successful match.
     pub(crate) deferred_int_comparisons: Option<Vec<(Type, Type)>>,
+    /// Whether a check met a DataFrame whose schema class is an unsolved type variable. Only the
+    /// class was checked, so a call boundary repeats the check once the variable may be solved.
+    pub(crate) met_unsolved_data_frame: bool,
     /// Class-level recursive assumptions for protocol checks.
     /// When checking `got <: protocol` where got's type arguments contain Vars
     /// (indicating we're in a recursive pattern), we track (got_class, protocol_class)

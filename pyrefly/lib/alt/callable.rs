@@ -2933,6 +2933,23 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 );
             }
         }
+        // A DataFrame argument checked before its schema class was solved is checked again.
+        for check in call_boundary.take_deferred_data_frame_checks() {
+            if let Err(error) = self.solver().check_deferred_data_frame_argument(
+                &check.got,
+                &check.want,
+                self.type_order(),
+            ) {
+                self.report_type_error(
+                    &check.got,
+                    &check.want,
+                    call_errors,
+                    check.range,
+                    &|| check.context.clone(),
+                    error,
+                );
+            }
+        }
         if let Some(self_qs) = self_qs {
             call_boundary.defer_quantified(self_qs);
         }

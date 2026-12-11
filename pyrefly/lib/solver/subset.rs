@@ -3210,8 +3210,22 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                     }
                 }
             }
-            (_, Type::DataFrame(DataFrame::Deferred(schema))) => {
-                self.is_subset_eq(got, &schema.underlying_type())
+            (_, Type::DataFrame(DataFrame::Deferred(_))) => {
+                let mut resolved = want.clone();
+                self.type_order.resolve_deferred_data_frames(&mut resolved);
+                match &resolved {
+                    // The type variable is unsolved, so only the class can be checked.
+                    Type::DataFrame(DataFrame::Deferred(schema))
+                        if matches!(schema.schema_cls, Type::Var(_)) =>
+                    {
+                        self.met_unsolved_data_frame = true;
+                        self.is_subset_eq(got, &schema.underlying_type())
+                    }
+                    Type::DataFrame(DataFrame::Deferred(_)) => {
+                        ok_or(*got == resolved, SubsetError::Other)
+                    }
+                    _ => self.is_subset_eq(got, &resolved),
+                }
             }
             (
                 Type::DataFrame(DataFrame::Schema(got_schema)),

@@ -4164,6 +4164,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         tcc: &dyn Fn() -> TypeCheckContext,
         error: SubsetError,
     ) {
+        let mut want = want.clone();
+        self.resolve_deferred_data_frames(&mut want);
+        let want = &want;
         let mut builder = self
             .solver()
             .error_builder(self, got, want, errors, loc, tcc, error);
